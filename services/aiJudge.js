@@ -160,11 +160,11 @@ CODE FOR THIS CHUNK:
 ${chunkContent}
 
 SCORING RULES (MANDATORY):
-1. Evidence-Based Only: Every awarded or deducted point MUST reference: file path, function name, class name, or module
-2. No Assumptions: Do NOT infer intent. Do NOT reward "planned but missing" features. If not found in code, mark as NOT IMPLEMENTED
-3. Missing Evidence = 0: If evidence is missing for a sub-criterion, score MUST be 0 for that sub-criterion
-4. Partial Credit: If partially satisfied, award proportional points and clearly explain what is missing
-5. Flag for Penalties: Note if you detect hardcoded secrets, missing input validation, no error handling, or dead/unused code (penalties applied separately)
+1. Evidence-Based: Reference file path, function, or module when awarding points
+2. Partial Credit: Award proportional points when code demonstrates the criterion. Be generous with partial credit for working code
+3. Score 0 only when no relevant code exists for that sub-criterion
+4. If code partially satisfies a criterion, award 50-90% of max points based on implementation quality
+5. Flag for Penalties: Note hardcoded secrets, missing validation, no error handling only if clearly absent
 
 PENALTY AWARENESS (report in evidence if detected):
 - Hardcoded secrets (API keys, passwords, tokens in code)
@@ -195,8 +195,8 @@ If no sub-criteria match this chunk, use simplified format:
   "evidence": ["path/to/file.js: relevant code location"]
 }
 
-FAILURE: If rubric cannot be mapped to detected code, assign score 0 and state reason explicitly. Do NOT guess.
-GUIDING PRINCIPLE: The rubric defines what matters. The AI only measures what exists.`;
+Score 0 only when no relevant code exists. Award partial credit for working implementations.
+GUIDING PRINCIPLE: The rubric defines what matters. Measure what exists and award points accordingly.`;
   }
 
   /**
@@ -233,6 +233,43 @@ GUIDING PRINCIPLE: The rubric defines what matters. The AI only measures what ex
       output.evidence = result.evidence;
     }
     return output;
+  }
+
+  /**
+   * Generate strengths and weaknesses for judges (evidence-based, no fluff)
+   * @param {Object} context - { chunkResults, categories, featurePresence, penalties, files }
+   * @returns {Promise<{strengths: string[], weaknesses: string[]}>}
+   */
+  async generateStrengthsWeaknesses(context) {
+    const prompt = `ROLE: You are an AI judge assistant for Evalyn.
+TASK: Give TRUE strengths and weaknesses of a project to help judges decide.
+RULES: Use ONLY code evidence (file paths / modules). No generic praise or soft language. No assumptions or guesses.
+
+EVALUATION CONTEXT:
+${JSON.stringify(context, null, 2)}
+
+OUTPUT: Return ONLY valid JSON:
+{
+  "strengths": ["What is done well + evidence (file path)", ...],
+  "weaknesses": ["What is missing or wrong + evidence + impact", ...]
+}
+
+CONSTRAINTS: Max 6 strengths, max 6 weaknesses. If not provable from code, do NOT include it. No execution. No hallucination.
+GOAL: Help judges make better, faster decisions.`;
+
+    try {
+      let result;
+      if (this.provider === 'gemini') {
+        result = await this.callGemini(prompt);
+      } else {
+        result = await this.callOpenAI(prompt);
+      }
+      const strengths = Array.isArray(result.strengths) ? result.strengths.slice(0, 6) : [];
+      const weaknesses = Array.isArray(result.weaknesses) ? result.weaknesses.slice(0, 6) : [];
+      return { strengths, weaknesses };
+    } catch (err) {
+      return { strengths: [], weaknesses: [] };
+    }
   }
 
   /**

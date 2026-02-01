@@ -76,10 +76,18 @@ function getChunkFiles(files, chunk, stack) {
     }
   }
 
-  return files.filter(file => {
+  const matched = files.filter(file => {
     const filePath = file.path.toLowerCase();
     return chunk.filePatterns.some(p => p.test(filePath));
   });
+
+  if (matched.length > 0) return matched;
+
+  const sourceExt = /\.(js|ts|jsx|tsx|py|java|go|rs|c|cpp|vue|svelte)$/;
+  if (['architecture', 'coreLogic', 'errorHandling', 'innovation'].includes(chunk.id)) {
+    return files.filter(f => sourceExt.test(f.path));
+  }
+  return matched;
 }
 
 /**
@@ -247,7 +255,38 @@ async function runSmartEvaluation(dirPath, rubricText, modelChoice, options = {}
     ? rubricScoring.overallConfidence
     : calculateConfidence(metadata, stack, featureResults, chunkResults);
 
-  // 10. Build output (strict rubric-aware format)
+  // 10. Generate strengths/weaknesses for judges (evidence-based)
+  let strengths = [];
+  let weaknesses = [];
+  try {
+    const swContext = {
+      chunkScores: chunkResults.map(c => ({
+        name: c.name,
+        score: c.score,
+        feedback: c.feedback,
+        evidence: c.evidence,
+        subCriteria: c.subCriteria?.map(s => ({ name: s.name, score: s.score, evidence: s.evidence }))
+      })),
+      categories: rubricScoring.categories?.map(c => ({
+        name: c.name,
+        scoreAwarded: c.scoreAwarded,
+        maxScore: c.maxScore,
+        subCriteria: c.subCriteria?.map(s => ({ name: s.name, scoreAwarded: s.scoreAwarded, maxPoints: s.maxPoints, evidence: s.evidence, explanation: s.explanation }))
+      })),
+      featurePresence: Object.fromEntries(
+        Object.entries(featureResults).map(([k, v]) => [k, v.symbol])
+      ),
+      penalties: rubricScoring.penalties || [],
+      filePaths: files.map(f => f.path)
+    };
+    const sw = await aiJudge.generateStrengthsWeaknesses(swContext);
+    strengths = sw.strengths || [];
+    weaknesses = sw.weaknesses || [];
+  } catch (err) {
+    // Non-fatal: evaluation continues without strengths/weaknesses
+  }
+
+  // 11. Build output (strict rubric-aware format)
   const output = {
     // Required outputs (rubric-aware)
     detectedLanguages: stack.languages,
@@ -290,8 +329,8 @@ async function runSmartEvaluation(dirPath, rubricText, modelChoice, options = {}
           }))
         )
       : chunkResults.map(c => ({ criterion: c.name, score: c.score, feedback: c.feedback })),
-    strengths: [],
-    weaknesses: [],
+    strengths,
+    weaknesses,
     summary: ''
   };
 

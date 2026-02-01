@@ -173,19 +173,27 @@ function buildRubricAwareOutput({
       let explanation = 'NOT IMPLEMENTED - No evidence found in evaluated files.';
 
       if (chunkResult && chunkResult.filesCount > 0) {
-        if (chunkResult.subCriteria) {
-          const match = chunkResult.subCriteria.find(
-            s => s.name && subCriterion.name.toLowerCase().includes(s.name.toLowerCase())
-          );
-          if (match) {
-            scoreAwarded = Math.min(subCriterion.maxPoints, Math.max(0, match.score ?? 0));
-            evidence = match.evidence || [];
-            explanation = match.explanation || match.feedback || chunkResult.feedback;
-          }
+        const rubricLower = subCriterion.name.toLowerCase();
+        let match = null;
+
+        if (chunkResult.subCriteria?.length > 0) {
+          match = chunkResult.subCriteria.find(s => {
+            if (!s.name) return false;
+            const aiLower = s.name.toLowerCase();
+            return rubricLower.includes(aiLower) || aiLower.includes(rubricLower) ||
+              rubricLower.split(/\s+/).some(w => w.length > 3 && aiLower.includes(w));
+          });
+        }
+
+        if (match) {
+          scoreAwarded = Math.min(subCriterion.maxPoints, Math.max(0, match.score ?? 0));
+          evidence = match.evidence || [];
+          explanation = match.explanation || match.feedback || chunkResult.feedback;
         } else {
-          scoreAwarded = Math.min(subCriterion.maxPoints, Math.max(0, chunkResult.score ?? 0));
+          const chunkScore = chunkResult.score ?? 0;
+          scoreAwarded = Math.min(subCriterion.maxPoints, Math.max(0, Math.round((chunkScore / 100) * subCriterion.maxPoints)));
           evidence = chunkResult.evidence || [];
-          explanation = chunkResult.feedback || '';
+          explanation = chunkResult.feedback || `Chunk score ${chunkScore}/100 applied proportionally.`;
         }
       }
 

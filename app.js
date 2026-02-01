@@ -17,40 +17,41 @@ const allowedOrigins = [
   'http://127.0.0.1:5173', // Alternative localhost format
   'http://localhost:5174', // Alternative Vite port
   process.env.PRODUCTION_DOMAIN
-].filter(Boolean); // Remove undefined values
+].filter(Boolean);
+
+// Production hosting domains (allow subdomains)
+const allowedOriginPatterns = [
+  /^https?:\/\/[^/]*\.netlify\.app$/,
+  /^https?:\/\/[^/]*\.vercel\.app$/,
+  /^https?:\/\/[^/]*\.github\.io$/,
+  /^https?:\/\/[^/]*\.pages\.dev$/,
+  /^https?:\/\/[^/]*\.cloudflare\.pages\.dev$/
+];
 
 app.use(cors({
   origin: function (origin, callback) {
     // Always allow requests with no origin (mobile apps, curl, Postman, proxy requests, etc.)
     if (!origin) {
-      console.log('✅ Allowing CORS from: (no origin - likely proxy or same-origin request)');
       return callback(null, true);
     }
-    
-    // In development, be more permissive
-    if (isDevelopment) {
-      // Allow all localhost origins in development
-      if (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) {
-        console.log(`✅ Allowing CORS from: ${origin}`);
-        return callback(null, true);
-      }
-      
-      // Also allow if it's in the allowed origins list (for development)
-      if (allowedOrigins.indexOf(origin) !== -1) {
-        console.log(`✅ Allowing CORS from: ${origin}`);
-        return callback(null, true);
-      }
+
+    // Allow localhost in development
+    if (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) {
+      return callback(null, true);
     }
-    
-    // In production, check against allowed origins
+
+    // Allow explicit PRODUCTION_DOMAIN
     if (allowedOrigins.indexOf(origin) !== -1) {
       return callback(null, true);
     }
-    
+
+    // In production, allow common hosting platforms
+    if (isDevelopment === false && allowedOriginPatterns.some(pattern => pattern.test(origin))) {
+      return callback(null, true);
+    }
+
     // Log blocked origins for debugging
     console.warn(`⚠️  CORS blocked origin: ${origin}`);
-    console.warn(`   Allowed origins: ${allowedOrigins.join(', ')}`);
-    console.warn(`   Development mode: ${isDevelopment}`);
     callback(new Error('Not allowed by CORS'));
   },
   credentials: true,

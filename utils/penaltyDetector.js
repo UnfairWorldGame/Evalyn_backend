@@ -48,12 +48,12 @@ const PENALTY_RULES = {
     description: 'Hardcoded secrets detected in code'
   },
   missingInputValidation: {
-    severity: 5,
+    severity: 2,
     rubricKeywords: ['validation', 'error handling', 'input'],
     description: 'Input validation not detected'
   },
   noErrorHandling: {
-    severity: 5,
+    severity: 2,
     rubricKeywords: ['error handling', 'validation'],
     description: 'Error handling not detected'
   },
