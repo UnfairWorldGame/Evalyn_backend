@@ -2,7 +2,7 @@ runtime: nodejs20
 
 env: standard
 
-instance_class: F1
+instance_class: F2
 
 automatic_scaling:
   min_instances: 0
@@ -12,11 +12,22 @@ automatic_scaling:
 
 resources:
   cpu: 1
-  memory_gb: 0.5
+  memory_gb: 1
   disk_size_gb: 10
 
+# Environment variables
+# NOTE: Sensitive values (API keys, MongoDB URI) should be set via:
+# 1. Google Cloud Secret Manager (recommended)
+# 2. App Engine environment variables in Cloud Console
+# 3. Or use: gcloud app deploy --set-env-vars KEY=value
 env_variables:
   NODE_ENV: production
+  # Set these via Secret Manager or Cloud Console:
+  # MONGO_URI: your_mongodb_connection_string
+  # GEMINI_API_KEY: your_gemini_api_key
+  # OPENAI_API_KEY: your_openai_api_key (optional)
+  # DEEPSEEK_API_KEY: your_deepseek_api_key (optional)
+  # PRODUCTION_DOMAIN: https://your-frontend-domain.com
 
 handlers:
   - url: /.*

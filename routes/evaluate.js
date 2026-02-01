@@ -7,6 +7,7 @@ const { extractZip, upload } = require('../utils/zipHandler');
 const { flattenCodebase } = require('../utils/fileFlattener');
 const { safeCleanup } = require('../utils/cleanup');
 const AIJudge = require('../services/aiJudge');
+const { runSmartEvaluation } = require('../services/smartEvaluationService');
 
 /**
  * POST /api/evaluate
@@ -72,48 +73,94 @@ router.post('/evaluate', upload.single('zipFile'), async (req, res) => {
       tmpDir = await extractZip(zipFile.buffer, zipFile.originalname);
     }
 
-    // Step 2: Flatten codebase
-    console.log('Step 2: Flattening codebase...');
-    let flattenedCode;
-    try {
-      flattenedCode = await flattenCodebase(tmpDir);
-      
-      if (!flattenedCode || flattenedCode.trim().length === 0) {
-        throw new Error('No code files found in the provided codebase');
-      }
-    } catch (error) {
-      throw new Error(`Failed to process codebase: ${error.message}`);
-    }
+    // Step 2: Smart Evaluation (filter -> rank -> detect -> chunked evaluate)
+    console.log('Step 2: Smart Evaluation - filtering and ranking files...');
+    const useSmartEvaluation = req.body.smartEvaluation !== 'false'; // Default: true
 
-    // Check codebase size
-    const codeSize = flattenedCode.length;
-    console.log(`Codebase size: ${(codeSize / 1024).toFixed(2)} KB`);
-
-    // Step 3: Call AI Judge
-    console.log(`Step 3: Evaluating with ${modelChoice}...`);
     let evaluationResult;
-    try {
-      const aiJudge = new AIJudge(modelChoice.toLowerCase(), {
-        baseURL: req.body.baseURL, // Allow custom baseURL for DeepSeek
-        model: req.body.model, // Allow custom model selection
-        maxTokens: req.body.maxTokens
-      });
+    let metadata = {};
+    let codeSize = 0;
 
-      evaluationResult = await aiJudge.evaluate(rubricText.trim(), flattenedCode);
-    } catch (error) {
-      if (error.message.includes('timeout') || error.message.includes('ETIMEDOUT')) {
-        throw new Error('AI evaluation timed out. The codebase may be too large. Please try with a smaller codebase or contact support.');
+    if (useSmartEvaluation) {
+      // Smart Evaluation Mode: chunked, transparent, partial-aware
+      try {
+        const smartResult = await runSmartEvaluation(tmpDir, rubricText.trim(), modelChoice.toLowerCase(), {
+          baseURL: req.body.baseURL,
+          model: req.body.model,
+          maxTokens: req.body.maxTokens,
+          maxChars: 800000
+        });
+
+        if (!smartResult.success) {
+          if (smartResult.smartEvaluationMode) {
+            return res.status(200).json({
+              success: false,
+              smartEvaluationMode: true,
+              message: 'Repository size exceeded safe evaluation limits.',
+              metadata: smartResult.metadata,
+              evaluation: {
+                partialEvaluationDisclaimer: {
+                  evaluationCoverage: '0%',
+                  reason: 'Repository size exceeded safe evaluation limits.',
+                  confidenceAdjusted: true
+                },
+                confidenceScore: 0,
+                aggregatedScore: 0
+              }
+            });
+          }
+          throw new Error(smartResult.error || 'Smart evaluation failed');
+        }
+
+        evaluationResult = smartResult.evaluation;
+        metadata = smartResult.metadata;
+        codeSize = metadata.totalChars || 0;
+      } catch (error) {
+        if (error.message.includes('timeout') || error.message.includes('ETIMEDOUT')) {
+          throw new Error('AI evaluation timed out. The codebase may be too large. Please try with a smaller codebase or contact support.');
+        }
+        if (error.message.includes('API key')) {
+          throw new Error(`AI service configuration error: ${error.message}`);
+        }
+        throw new Error(`Smart evaluation failed: ${error.message}`);
       }
-      if (error.message.includes('API key')) {
-        throw new Error(`AI service configuration error: ${error.message}`);
+    } else {
+      // Legacy mode: full flatten + single evaluation
+      let flattenedCode;
+      try {
+        flattenedCode = await flattenCodebase(tmpDir);
+        if (!flattenedCode || flattenedCode.trim().length === 0) {
+          throw new Error('No code files found in the provided codebase');
+        }
+      } catch (error) {
+        throw new Error(`Failed to process codebase: ${error.message}`);
       }
-      throw new Error(`AI evaluation failed: ${error.message}`);
+
+      codeSize = flattenedCode.length;
+      console.log(`Codebase size: ${(codeSize / 1024).toFixed(2)} KB`);
+
+      try {
+        const aiJudge = new AIJudge(modelChoice.toLowerCase(), {
+          baseURL: req.body.baseURL,
+          model: req.body.model,
+          maxTokens: req.body.maxTokens
+        });
+        evaluationResult = await aiJudge.evaluate(rubricText.trim(), flattenedCode);
+      } catch (error) {
+        if (error.message.includes('timeout') || error.message.includes('ETIMEDOUT')) {
+          throw new Error('AI evaluation timed out. The codebase may be too large. Please try with a smaller codebase or contact support.');
+        }
+        if (error.message.includes('API key')) {
+          throw new Error(`AI service configuration error: ${error.message}`);
+        }
+        throw new Error(`AI evaluation failed: ${error.message}`);
+      }
     }
 
-    // Step 4: Save to MongoDB (if connected)
+    // Step 3: Save to MongoDB (if connected)
     let reportId = null;
     if (mongoose.connection.readyState === 1) {
-      console.log('Step 4: Saving to database...');
+      console.log('Step 3: Saving to database...');
       try {
         const report = new Report({
           repoUrl: repoUrl || `zip:${zipFile.originalname}`,
@@ -127,21 +174,32 @@ router.post('/evaluate', upload.single('zipFile'), async (req, res) => {
         console.log('✅ Report saved to database');
       } catch (dbError) {
         console.warn('⚠️  Failed to save report to database:', dbError.message);
-        // Continue even if DB save fails
       }
     } else {
       console.warn('⚠️  MongoDB not connected - skipping database save');
     }
 
-    // Step 5: Return response
-    res.status(200).json({
+    // Step 4: Return response
+    const responsePayload = {
       success: true,
       reportId: reportId,
       modelUsed: modelChoice.toLowerCase(),
       evaluation: evaluationResult,
       codebaseSize: `${(codeSize / 1024).toFixed(2)} KB`,
       createdAt: new Date().toISOString()
-    });
+    };
+
+    if (metadata.totalFiles !== undefined) {
+      responsePayload.metadata = {
+        totalFiles: metadata.totalFiles,
+        evaluatedFiles: metadata.evaluatedFiles,
+        skippedFiles: metadata.skippedFiles,
+        coverage: metadata.coverage,
+        isPartial: metadata.isPartial
+      };
+    }
+
+    res.status(200).json(responsePayload);
 
   } catch (error) {
     console.error('Evaluation error:', error);

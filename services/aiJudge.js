@@ -87,13 +87,16 @@ class AIJudge {
   }
 
   /**
-   * Construct the evaluation prompt
+   * Construct the evaluation prompt (legacy full evaluation)
+   * Rubric-aware: The rubric defines what matters. The AI only measures what exists.
    * @param {string} rubricText - User's rubric text
    * @param {string} flattenedCode - Flattened codebase string
    * @returns {string} - Formatted prompt
    */
   constructPrompt(rubricText, flattenedCode) {
-    return `You are an expert code evaluator. Your task is to evaluate the provided codebase against the given rubric and return a strictly valid JSON response.
+    return `You are a RUBRIC-AWARE code evaluator. Your task is evidence-based scoring.
+The rubric defines what matters. You only measure what EXISTS in the code.
+RUBRIC > Model opinion. No free-form opinions. No assumptions. No inferring intent.
 
 RUBRIC:
 ${rubricText}
@@ -101,15 +104,13 @@ ${rubricText}
 CODEBASE:
 ${flattenedCode}
 
-INSTRUCTIONS:
-1. Analyze the codebase thoroughly against each criterion in the rubric
-2. Assign scores and provide detailed feedback
-3. Your response MUST be valid JSON only - no markdown, no code blocks, no explanations outside the JSON
-4. The JSON structure should include:
-   - An overall score (0-100)
-   - Scores for each rubric criterion
-   - Detailed feedback for each criterion
-   - Summary of strengths and weaknesses
+SCORING RULES (MANDATORY):
+1. Evidence-Based Only: Every awarded point MUST reference file path, function, class, or module
+2. No Assumptions: If evidence is missing for a criterion, score MUST be 0
+3. Do NOT reward "planned but missing" features. If not found in code, mark as NOT IMPLEMENTED
+4. Partial credit: Award proportional points and clearly explain what is missing
+
+Your response MUST be valid JSON only - no markdown, no code blocks, no explanations outside the JSON.
 
 EXAMPLE JSON FORMAT:
 {
@@ -118,15 +119,120 @@ EXAMPLE JSON FORMAT:
     {
       "criterion": "Code Quality",
       "score": 90,
-      "feedback": "The code follows best practices..."
+      "feedback": "Evidence: path/to/file.js - functionName() demonstrates...",
+      "evidence": ["path/to/file.js: functionName()"]
     }
   ],
-  "strengths": ["Well-structured code", "Good error handling"],
-  "weaknesses": ["Missing tests", "Incomplete documentation"],
-  "summary": "Overall assessment..."
+  "strengths": ["Well-structured code (src/app.js)"],
+  "weaknesses": ["Missing tests - no test files detected"],
+  "summary": "Evidence-based assessment..."
 }
 
-Remember: Return ONLY valid JSON. No markdown formatting, no code blocks, no additional text.`;
+Return ONLY valid JSON. No markdown formatting, no code blocks, no additional text.`;
+  }
+
+  /**
+   * Construct chunk evaluation prompt (Rubric-Aware, Evidence-Based)
+   * Converts human-defined rubric into deterministic, explainable scores.
+   * The rubric defines what matters. The AI only measures what exists.
+   * @param {string} rubricText - User's rubric text
+   * @param {string} chunkContent - Code content for this chunk
+   * @param {Object} chunk - Chunk definition { id, name, description }
+   * @param {Array} subCriteria - Rubric sub-criteria mapped to this chunk (optional)
+   * @returns {string} - Formatted prompt
+   */
+  constructChunkPrompt(rubricText, chunkContent, chunk, subCriteria = []) {
+    const subCriteriaSection = subCriteria.length > 0
+      ? `\nEVALUATE THESE SUB-CRITERIA (each requires evidence):\n${subCriteria.map(s => `- ${s.name} (max ${s.maxPoints} pts): ${s.description || 'See rubric'}`).join('\n')}\n`
+      : '';
+
+    return `You are a RUBRIC-AWARE code evaluator. Your task is deterministic, evidence-based scoring.
+The rubric defines what matters. You only measure what EXISTS in the code.
+RUBRIC > Model opinion. No free-form opinions. No assumptions. No inferring intent.
+
+CHUNK: ${chunk.name}
+DESCRIPTION: ${chunk.description}
+${subCriteriaSection}
+FULL RUBRIC:
+${rubricText}
+
+CODE FOR THIS CHUNK:
+${chunkContent}
+
+SCORING RULES (MANDATORY):
+1. Evidence-Based Only: Every awarded or deducted point MUST reference: file path, function name, class name, or module
+2. No Assumptions: Do NOT infer intent. Do NOT reward "planned but missing" features. If not found in code, mark as NOT IMPLEMENTED
+3. Missing Evidence = 0: If evidence is missing for a sub-criterion, score MUST be 0 for that sub-criterion
+4. Partial Credit: If partially satisfied, award proportional points and clearly explain what is missing
+5. Flag for Penalties: Note if you detect hardcoded secrets, missing input validation, no error handling, or dead/unused code (penalties applied separately)
+
+PENALTY AWARENESS (report in evidence if detected):
+- Hardcoded secrets (API keys, passwords, tokens in code)
+- Missing input validation
+- No error handling
+- Dead or unused code
+
+REQUIRED JSON FORMAT:
+{
+  "score": 85,
+  "confidence": 0.9,
+  "feedback": "Brief overall justification with file/function references",
+  "subCriteria": [
+    {
+      "name": "Sub-criterion name",
+      "score": 8,
+      "evidence": ["path/to/file.js: functionName()", "path/to/other.js: ClassName"],
+      "explanation": "What was found or NOT IMPLEMENTED - be specific"
+    }
+  ]
+}
+
+If no sub-criteria match this chunk, use simplified format:
+{
+  "score": 85,
+  "confidence": 0.9,
+  "feedback": "Evidence-based justification with file/function references",
+  "evidence": ["path/to/file.js: relevant code location"]
+}
+
+FAILURE: If rubric cannot be mapped to detected code, assign score 0 and state reason explicitly. Do NOT guess.
+GUIDING PRINCIPLE: The rubric defines what matters. The AI only measures what exists.`;
+  }
+
+  /**
+   * Evaluate a single chunk (Rubric-Aware, Evidence-Based)
+   * @param {string} rubricText - User's rubric text
+   * @param {string} chunkContent - Code content for this chunk
+   * @param {Object} chunk - Chunk definition
+   * @param {Array} subCriteria - Rubric sub-criteria for this chunk (optional)
+   * @returns {Promise<{score: number, confidence: number, feedback: string, subCriteria?: Array, evidence?: Array}>}
+   */
+  async evaluateChunk(rubricText, chunkContent, chunk, subCriteria = []) {
+    const prompt = this.constructChunkPrompt(rubricText, chunkContent, chunk, subCriteria);
+
+    let result;
+    try {
+      if (this.provider === 'gemini') {
+        result = await this.callGemini(prompt);
+      } else {
+        result = await this.callOpenAI(prompt);
+      }
+    } catch (error) {
+      throw new Error(`Chunk evaluation failed: ${error.message}`);
+    }
+
+    const score = typeof result.score === 'number' ? Math.max(0, Math.min(100, result.score)) : 0;
+    const confidence = typeof result.confidence === 'number' ? Math.max(0, Math.min(1, result.confidence)) : 0.8;
+    const feedback = typeof result.feedback === 'string' ? result.feedback : 'No feedback provided.';
+
+    const output = { score, confidence, feedback };
+    if (result.subCriteria && Array.isArray(result.subCriteria)) {
+      output.subCriteria = result.subCriteria;
+    }
+    if (result.evidence && Array.isArray(result.evidence)) {
+      output.evidence = result.evidence;
+    }
+    return output;
   }
 
   /**
@@ -213,7 +319,7 @@ Remember: Return ONLY valid JSON. No markdown formatting, no code blocks, no add
         messages: [
           {
             role: 'system',
-            content: 'You are an expert code evaluator. Always respond with valid JSON only - no markdown, no code blocks, no additional text outside the JSON.'
+            content: 'You are a RUBRIC-AWARE code evaluator. The rubric defines what matters. You only measure what EXISTS in the code. Evidence-based scoring only - every point must reference file path, function, or module. No assumptions. No free-form opinions. Always respond with valid JSON only - no markdown, no code blocks.'
           },
           {
             role: 'user',

@@ -1,50 +1,21 @@
 const fs = require('fs').promises;
 const path = require('path');
+const { shouldIgnoreDir, shouldIgnoreFile } = require('./smartFileFilter');
+const { rankFiles, selectWithinLimit } = require('./fileRanker');
 
 /**
  * File Flattener Utility
- * Recursively reads all code files from a directory, ignoring:
- * - .git
- * - node_modules
- * - package-lock.json
- * - Image assets (jpg, jpeg, png, gif, svg, webp, ico)
- * Returns a single string with file headers
+ * Recursively reads code files with Smart Evaluation:
+ * - Step A: Pre-filter (smartFileFilter) - filtering BEFORE size calculation
+ * - Step B: Rank by importance (fileRanker) - HIGH > MEDIUM > LOW
+ * Ignored files are NEVER sent to the LLM.
  */
 
-const IGNORED_DIRS = ['.git', 'node_modules', '.next', '.nuxt', 'dist', 'build', '.cache'];
-const IGNORED_FILES = ['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', '.DS_Store'];
-const IGNORED_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.gif', '.svg', '.webp', '.ico', '.bmp', '.tiff', '.woff', '.woff2', '.ttf', '.eot'];
-
 /**
- * Check if a file should be ignored
- */
-function shouldIgnoreFile(filePath, fileName) {
-  // Check ignored files
-  if (IGNORED_FILES.includes(fileName)) {
-    return true;
-  }
-
-  // Check ignored extensions
-  const ext = path.extname(fileName).toLowerCase();
-  if (IGNORED_EXTENSIONS.includes(ext)) {
-    return true;
-  }
-
-  return false;
-}
-
-/**
- * Check if a directory should be ignored
- */
-function shouldIgnoreDir(dirName) {
-  return IGNORED_DIRS.includes(dirName);
-}
-
-/**
- * Recursively flatten directory structure into a single string
- * @param {string} dirPath - Path to the directory to flatten
- * @param {string} basePath - Base path for relative file paths (defaults to dirPath)
- * @returns {Promise<string>} - Flattened code string with file headers
+ * Recursively collect files from directory (with pre-filtering)
+ * @param {string} dirPath - Path to the directory
+ * @param {string} basePath - Base path for relative paths
+ * @returns {Promise<Array<{path: string, content: string}>>} - Filtered file list
  */
 async function flattenDirectory(dirPath, basePath = null) {
   if (!basePath) {
@@ -58,32 +29,28 @@ async function flattenDirectory(dirPath, basePath = null) {
     const fullPath = path.join(dirPath, entry.name);
     const relativePath = path.relative(basePath, fullPath);
 
-    // Skip ignored directories
+    // Skip ignored directories (Step A - pre-filter)
     if (entry.isDirectory() && shouldIgnoreDir(entry.name)) {
       continue;
     }
 
-    // Skip ignored files
-    if (entry.isFile() && shouldIgnoreFile(fullPath, entry.name)) {
+    // Skip ignored files (Step A - pre-filter)
+    if (entry.isFile() && shouldIgnoreFile(entry.name)) {
       continue;
     }
 
     if (entry.isDirectory()) {
-      // Recursively process subdirectories
       const subFiles = await flattenDirectory(fullPath, basePath);
       files.push(...subFiles);
     } else if (entry.isFile()) {
       try {
-        // Read file content
         const content = await fs.readFile(fullPath, 'utf-8');
         files.push({
-          path: relativePath.replace(/\\/g, '/'), // Normalize to forward slashes
+          path: relativePath.replace(/\\/g, '/'),
           content
         });
       } catch (error) {
-        // Skip files that can't be read (binary files, permissions, etc.)
         console.warn(`Warning: Could not read file ${fullPath}: ${error.message}`);
-        continue;
       }
     }
   }
@@ -92,26 +59,23 @@ async function flattenDirectory(dirPath, basePath = null) {
 }
 
 /**
- * Main function to flatten a directory
+ * Flatten codebase (legacy - full evaluation, no size limit)
  * @param {string} dirPath - Path to the directory
  * @returns {Promise<string>} - Flattened code string
  */
 async function flattenCodebase(dirPath) {
   try {
-    // Verify directory exists
     const stats = await fs.stat(dirPath);
     if (!stats.isDirectory()) {
       throw new Error(`${dirPath} is not a directory`);
     }
 
-    // Get all files
     const files = await flattenDirectory(dirPath);
 
     if (files.length === 0) {
       return '// No code files found in the directory';
     }
 
-    // Build the flattened string with headers
     const flattened = files.map(file => {
       return `--- FILE: ${file.path} ---\n${file.content}`;
     }).join('\n\n');
@@ -122,8 +86,70 @@ async function flattenCodebase(dirPath) {
   }
 }
 
+/**
+ * Smart flatten: filter -> rank -> select within size limit
+ * @param {string} dirPath - Path to the directory
+ * @param {Object} options - { maxChars?: number }
+ * @returns {Promise<{flattenedCode: string, metadata: Object, files: Array}>}
+ */
+async function flattenCodebaseSmart(dirPath, options = {}) {
+  const maxChars = options.maxChars || 800000; // ~800KB default (safe for most LLMs)
+
+  try {
+    const stats = await fs.stat(dirPath);
+    if (!stats.isDirectory()) {
+      throw new Error(`${dirPath} is not a directory`);
+    }
+
+    // Step A: Collect files (pre-filtered during traversal)
+    const files = await flattenDirectory(dirPath);
+
+    if (files.length === 0) {
+      return {
+        flattenedCode: '// No code files found in the directory',
+        metadata: {
+          totalFiles: 0,
+          evaluatedFiles: 0,
+          skippedFiles: 0,
+          coverage: 100,
+          isPartial: false
+        },
+        files: []
+      };
+    }
+
+    // Step B: Rank by importance
+    const rankedFiles = rankFiles(files);
+
+    // Step B: Select within size limit (HIGH priority wins)
+    const { selected, skipped, totalChars, totalAvailable, coverage } = selectWithinLimit(rankedFiles, maxChars);
+
+    const isPartial = skipped.length > 0;
+
+    const flattenedCode = selected.length > 0
+      ? selected.map(file => `--- FILE: ${file.path} ---\n${file.content}`).join('\n\n')
+      : '// No files within size limit - repository too large';
+
+    return {
+      flattenedCode,
+      metadata: {
+        totalFiles: files.length,
+        evaluatedFiles: selected.length,
+        skippedFiles: skipped.length,
+        totalChars,
+        totalAvailable,
+        coverage,
+        isPartial
+      },
+      files: selected
+    };
+  } catch (error) {
+    throw new Error(`Failed to flatten codebase: ${error.message}`);
+  }
+}
+
 module.exports = {
   flattenCodebase,
+  flattenCodebaseSmart,
   flattenDirectory
 };
-

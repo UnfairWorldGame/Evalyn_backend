@@ -86,7 +86,9 @@ if (!MONGO_URI) {
 
 // Import routes
 const evaluateRoutes = require('./routes/evaluate');
+const judgeRoutes = require('./routes/judge');
 app.use('/api', evaluateRoutes);
+app.use('/api', judgeRoutes);
 
 // Health check endpoint
 app.get('/health', (req, res) => {
@@ -135,6 +137,7 @@ app.use((err, req, res, next) => {
 });
 
 // Server startup
+// App Engine and Cloud Run set PORT automatically
 const PORT = process.env.PORT || 5000;
 
 app.listen(PORT, () => {

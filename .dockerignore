@@ -1,0 +1,62 @@
+# .dockerignore - files to exclude from Docker build context
+
+# Dependencies
+node_modules/
+npm-debug.log*
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# Git
+.git/
+.gitignore
+.gitattributes
+
+# Documentation
+README.md
+*.md
+DEPLOYMENT.md
+QUICK_DEPLOY.md
+SETUP_INSTRUCTIONS.md
+
+# Deployment files
+app.yaml
+.gcloudignore
+deploy*.sh
+deploy*.bat
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Testing
+coverage/
+.nyc_output/
+test/
+tests/
+*.test.js
+*.spec.js
+
+# Build artifacts
+dist/
+build/
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+*.log
+
+# Docker files (don't copy Dockerfile into itself)
+Dockerfile
+.dockerignore
+
